@@ -1,11 +1,57 @@
 import { useState, useEffect, useRef } from "react";
+import { useNavigate } from "react-router-dom";
 import axios from "axios";
+
+const getCorrectGeneratedValue = (question) => {
+    const options = [
+        question.optionA ?? question.options?.[0],
+        question.optionB ?? question.options?.[1],
+        question.optionC ?? question.options?.[2],
+        question.optionD ?? question.options?.[3],
+    ];
+    const raw = question.correctOption
+        ?? question.correctAnswer
+        ?? question.correctAnswerText
+        ?? question.answer
+        ?? question.correct
+        ?? question.correct_option
+        ?? question.correct_answer;
+
+    if (raw === null || raw === undefined || raw === "") return "";
+
+    const value = typeof raw === "object"
+        ? raw.value ?? raw.text ?? raw.answer ?? raw.option ?? raw.key
+        : raw;
+    const normalized = String(value).trim();
+    const compact = normalized.toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const optionIndexByKey = {
+        A: 0, OPTIONA: 0, OPTA: 0, 1: 0,
+        B: 1, OPTIONB: 1, OPTB: 1, 2: 1,
+        C: 2, OPTIONC: 2, OPTC: 2, 3: 2,
+        D: 3, OPTIOND: 3, OPTD: 3, 4: 3,
+    };
+
+    if (optionIndexByKey[compact] !== undefined) {
+        return options[optionIndexByKey[compact]] || "";
+    }
+
+    const prefixedKey = normalized.match(/^\s*([A-D])[\s).:-]/i)?.[1]?.toUpperCase();
+    if (prefixedKey && optionIndexByKey[prefixedKey] !== undefined) {
+        return options[optionIndexByKey[prefixedKey]] || "";
+    }
+
+    const matchedOption = options.find((option) =>
+        option !== undefined && String(option).trim().toLowerCase() === normalized.toLowerCase()
+    );
+
+    return matchedOption ?? normalized;
+};
 
 /* ─────────────────────────────────────────
    PUBLISH MODAL  (Google Meet-style popup)
 ───────────────────────────────────────── */
 const PublishModal = ({ testId, onClose }) => {
-    const [config, setConfig] = useState({ availableFrom: "", availableUntil: "", maxAttempts: 1 });
+    const [config, setConfig] = useState({ availableFrom: "", availableUntil: "", studentAccessLimit: 30 });
     const [result, setResult] = useState(null);
     const [publishing, setPublishing] = useState(false);
     const [copied, setCopied] = useState(false);
@@ -14,12 +60,13 @@ const PublishModal = ({ testId, onClose }) => {
         setPublishing(true);
         try {
             const token = localStorage.getItem("token");
+            const maxParticipants = Math.max(1, Number(config.studentAccessLimit) || 1);
             const res = await axios.post(
                 `http://localhost:8080/api/test/${testId}/publish`,
                 {
                     availableFrom: config.availableFrom || null,
                     availableUntil: config.availableUntil || null,
-                    maxAttempts: config.maxAttempts,
+                    maxParticipants,
                 },
                 { headers: { Authorization: `Bearer ${token}` } }
             );
@@ -81,16 +128,15 @@ const PublishModal = ({ testId, onClose }) => {
                                 />
                             </div>
                             <div>
-                                <label className="block text-sm font-semibold text-slate-700 mb-2">Max Attempts per Student</label>
-                                <select
-                                    value={config.maxAttempts}
+                                <label className="block text-sm font-semibold text-slate-700 mb-2">No. of Students to Give Access</label>
+                                <input
+                                    type="number"
+                                    min={1}
+                                    max={500}
+                                    value={config.studentAccessLimit}
                                     className="w-full p-3 border border-slate-200 rounded-xl bg-slate-50 outline-none focus:ring-2 focus:ring-slate-400 text-sm font-medium"
-                                    onChange={(e) => setConfig({ ...config, maxAttempts: parseInt(e.target.value) })}
-                                >
-                                    {[1, 2, 3, 5, 10].map((n) => (
-                                        <option key={n} value={n}>{n} attempt{n > 1 ? "s" : ""}</option>
-                                    ))}
-                                </select>
+                                    onChange={(e) => setConfig({ ...config, studentAccessLimit: e.target.value })}
+                                />
                             </div>
                             <button
                                 onClick={handlePublish}
@@ -144,7 +190,8 @@ const PublishModal = ({ testId, onClose }) => {
 /* ─────────────────────────────────────────
    MAIN COMPONENT
 ───────────────────────────────────────── */
-const TestGenerator = ({ documentId }) => {
+const TestGenerator = ({ documentId,role }) => {
+    const navigate = useNavigate();
     const [loading, setLoading] = useState(false);
     const [status, setStatus] = useState(null);
     const [questions, setQuestions] = useState([]);
@@ -162,6 +209,9 @@ const TestGenerator = ({ documentId }) => {
         durationMinutes: 30,
     });
 
+    const isTeacher = role === "FACULTY" || role === "TEACHER";
+    const showAnswers = isTeacher;
+
     const fetchQuestions = async (id) => {
         try {
             const token = localStorage.getItem("token");
@@ -171,7 +221,7 @@ const TestGenerator = ({ documentId }) => {
             );
             setQuestions(res.data);
             setLoading(false);
-        } catch (err) {
+        } catch {
             setLoading(false);
             setStatus("FAILED");
         }
@@ -198,6 +248,22 @@ const TestGenerator = ({ documentId }) => {
         }, 3000);
         return () => clearInterval(intervalRef.current);
     }, [loading, testId]);
+
+    useEffect(() => {
+        if (role !== "SELF_USER" || status !== "READY" || !testId || questions.length === 0) return;
+
+        navigate(`/test/${testId}/attempt`, {
+            state: {
+                selfTest: true,
+                testData: {
+                    testId,
+                    testTitle: formData.title,
+                    durationMinutes: formData.durationMinutes,
+                    questions,
+                },
+            },
+        });
+    }, [role, status, testId, questions, formData.title, formData.durationMinutes, navigate]);
 
     const handleGenerate = async (e) => {
         e.preventDefault();
@@ -250,7 +316,7 @@ const TestGenerator = ({ documentId }) => {
     }
 
     /* READY — QUESTIONS */
-    if (status === "READY" && questions.length > 0) return (
+    if (status === "READY" && questions.length > 0  && role !== "SELF_USER") return (
         <>
             {showPublishModal && <PublishModal testId={testId} onClose={() => setShowPublishModal(false)} />}
 
@@ -262,15 +328,21 @@ const TestGenerator = ({ documentId }) => {
                     </div>
                     <div className="flex items-center gap-3">
                         <span className="bg-green-100 text-green-700 text-sm font-bold px-4 py-2 rounded-full">✓ Ready</span>
-                        <button
-                            onClick={() => setShowPublishModal(true)}
-                            className="flex items-center gap-2 bg-slate-900 text-white px-5 py-2.5 rounded-xl font-bold text-sm hover:bg-black transition-all shadow-lg active:scale-[0.98]"
-                        >
-                            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
-                            </svg>
-                            Publish &amp; Share
-                        </button>
+                        {role === "FACULTY" ? (
+                            <button
+                                onClick={() => setShowPublishModal(true)}
+                                className="flex items-center gap-2 bg-slate-900 text-white px-5 py-2.5 rounded-xl font-bold text-sm hover:bg-black transition-all shadow-lg active:scale-[0.98]"
+                            >
+                                Publish & Share
+                            </button>
+                        ) : (
+                            <button
+                                onClick={() => alert("Start Test feature coming next")}
+                                className="flex items-center gap-2 bg-green-600 text-white px-5 py-2.5 rounded-xl font-bold text-sm hover:bg-green-700 transition-all shadow-lg active:scale-[0.98]"
+                            >
+                                Start Test
+                            </button>
+                        )}
                     </div>
                 </div>
 
@@ -279,7 +351,7 @@ const TestGenerator = ({ documentId }) => {
                         <p className="font-bold text-slate-900 mb-4">{index + 1}. {q.question}</p>
                         <div className="space-y-2">
                             {q.options.map((opt, i) => {
-                                const isCorrect = opt === q.correctAnswer;
+                                const isCorrect = showAnswers && opt === getCorrectGeneratedValue(q);
                                 return (
                                     <div key={i} className={`p-3 border rounded-xl text-sm font-medium flex items-center gap-3
                                         ${isCorrect ? "bg-green-50 border-green-300 text-green-800" : "bg-slate-50 border-slate-200 text-slate-700"}`}>
@@ -288,10 +360,21 @@ const TestGenerator = ({ documentId }) => {
                                             {["A", "B", "C", "D"][i]}
                                         </span>
                                         {opt}
+                                        {isCorrect && (
+                                            <span className="ml-auto text-xs font-bold text-green-600 bg-green-100 px-2 py-0.5 rounded-full">
+                                                Correct answer
+                                            </span>
+                                        )}
                                     </div>
                                 );
                             })}
                         </div>
+                        {showAnswers && (q.explanation || q.explaination) && (
+                            <div className="mt-4 bg-blue-50 border border-blue-100 rounded-xl p-4">
+                                <p className="text-xs font-bold text-blue-600 uppercase tracking-wider mb-1">Explanation</p>
+                                <p className="text-sm text-slate-700 leading-relaxed">{q.explanation || q.explaination}</p>
+                            </div>
+                        )}
                         {q.difficulty && <p className="text-xs text-slate-400 mt-3 font-medium uppercase tracking-wide">Difficulty: {q.difficulty}</p>}
                     </div>
                 ))}
@@ -314,7 +397,7 @@ const TestGenerator = ({ documentId }) => {
             </div>
             <div>
                 <label className="block text-sm font-semibold text-slate-700 mb-2">Focus Topic <span className="text-slate-400 font-normal">(optional)</span></label>
-                <input placeholder="e.g. Mitosis, World War II..."
+                <input placeholder="e.g. SaaS, IaaS; PaaS | cloud deployment"
                     className="w-full p-4 border border-slate-200 rounded-xl bg-slate-50 outline-none focus:ring-2 focus:ring-slate-400"
                     onChange={(e) => setFormData({ ...formData, focusTopic: e.target.value })} />
             </div>

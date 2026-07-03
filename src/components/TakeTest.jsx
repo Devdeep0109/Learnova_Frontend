@@ -1,10 +1,115 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { useLocation, useParams, useNavigate } from "react-router-dom";
 import axios from "axios";
 
+const getGeneratedOptions = (question) => [
+    question.optionA ?? question.options?.[0],
+    question.optionB ?? question.options?.[1],
+    question.optionC ?? question.options?.[2],
+    question.optionD ?? question.options?.[3],
+];
+
+const getGeneratedCorrectValue = (question) => {
+    const options = getGeneratedOptions(question);
+    const raw = question.correctOption
+        ?? question.correctAnswer
+        ?? question.correctAnswerText
+        ?? question.answer
+        ?? question.correct
+        ?? question.correct_option
+        ?? question.correct_answer;
+
+    if (raw === null || raw === undefined || raw === "") return "";
+
+    const value = typeof raw === "object"
+        ? raw.value ?? raw.text ?? raw.answer ?? raw.option ?? raw.key
+        : raw;
+    const normalized = String(value).trim();
+    const compact = normalized.toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const optionIndexByKey = {
+        A: 0, OPTIONA: 0, OPTA: 0, 1: 0,
+        B: 1, OPTIONB: 1, OPTB: 1, 2: 1,
+        C: 2, OPTIONC: 2, OPTC: 2, 3: 2,
+        D: 3, OPTIOND: 3, OPTD: 3, 4: 3,
+    };
+
+    if (optionIndexByKey[compact] !== undefined) {
+        return options[optionIndexByKey[compact]] || "";
+    }
+
+    const prefixedKey = normalized.match(/^\s*([A-D])[\s).:-]/i)?.[1]?.toUpperCase();
+    if (prefixedKey && optionIndexByKey[prefixedKey] !== undefined) {
+        return options[optionIndexByKey[prefixedKey]] || "";
+    }
+
+    const matchedOption = options.find((option) =>
+        option !== undefined && String(option).trim().toLowerCase() === normalized.toLowerCase()
+    );
+
+    return matchedOption ?? normalized;
+};
+
+const normalizeGeneratedQuestion = (question, index) => ({
+    questionId: question.questionId ?? question.id ?? `generated-${index}`,
+    questionText: question.questionText ?? question.question,
+    optionA: getGeneratedOptions(question)[0],
+    optionB: getGeneratedOptions(question)[1],
+    optionC: getGeneratedOptions(question)[2],
+    optionD: getGeneratedOptions(question)[3],
+    correctOption: getGeneratedCorrectValue(question) ?? question.correctOption,
+    explanation: question.explanation || question.explaination || question.correctExplanation || "",
+});
+
+const getSelectedOptionKey = (question, selectedValue) => {
+    const options = [
+        { key: "A", value: question.optionA },
+        { key: "B", value: question.optionB },
+        { key: "C", value: question.optionC },
+        { key: "D", value: question.optionD },
+    ];
+
+    return options.find((option) => option.value === selectedValue)?.key || selectedValue;
+};
+
+const saveSelfResult = ({ testData, answers, score }) => {
+    const attempt = {
+        attemptId: `self-${Date.now()}`,
+        testTitle: testData.testTitle,
+        score,
+        totalQuestions: testData.questions.length,
+        durationMinutes: testData.durationMinutes,
+        endTime: new Date().toISOString(),
+        answers: testData.questions.map((q) => ({
+            questionId: q.questionId,
+            questionText: q.questionText,
+            optionA: q.optionA,
+            optionB: q.optionB,
+            optionC: q.optionC,
+            optionD: q.optionD,
+            selectedOption: answers[q.questionId] || "",
+            correctOption: q.correctOption,
+            correct: answers[q.questionId] === q.correctOption,
+            explanation: q.explanation,
+        })),
+    };
+
+    const existing = JSON.parse(localStorage.getItem("selfResults") || "[]");
+    localStorage.setItem("selfResults", JSON.stringify([attempt, ...existing]));
+};
+
+const getJoinTokenFromPath = (value = "") => {
+    const input = decodeURIComponent(value).trim();
+    const joinMatch = input.match(/(?:^|\/)join\/([^/?#]+)/i);
+    return joinMatch?.[1] || input.split("/").filter(Boolean).pop() || "";
+};
+
 const TakeTest = () => {
-    const { token } = useParams(); // route: /join/:token
+    const params = useParams(); // routes: /join/:token, /join/*, or /test/:testId/attempt
+    const token = params.token || getJoinTokenFromPath(params["*"]);
+    const { testId } = params;
+    const location = useLocation();
     const navigate = useNavigate();
+    const selfTestState = location.state?.selfTest ? location.state.testData : null;
 
     const [phase, setPhase] = useState("loading"); // loading | ready | active | submitting | done | error
     const [testData, setTestData] = useState(null);  // StartTestResponse
@@ -23,9 +128,26 @@ const TakeTest = () => {
             const jwtToken = localStorage.getItem("token");
             if (!jwtToken) {
                 // Not logged in — send to login with redirect
-                navigate(`/login?redirect=/join/${token}`);
+                navigate(`/login?redirect=${token ? `/join/${token}` : `/test/${testId}/attempt`}`);
                 return;
             }
+            if (selfTestState) {
+                setTestData({
+                    testTitle: selfTestState.testTitle || "Generated Test",
+                    durationMinutes: selfTestState.durationMinutes || 30,
+                    questions: (selfTestState.questions || []).map(normalizeGeneratedQuestion),
+                });
+                setTimeLeft((selfTestState.durationMinutes || 30) * 60);
+                setPhase("ready");
+                return;
+            }
+
+            if (!token) {
+                setErrorMsg("This test attempt was opened without generated test data.");
+                setPhase("error");
+                return;
+            }
+
             try {
                 const res = await axios.get(
                     `http://localhost:8080/api/test/join/${token}`,
@@ -42,7 +164,7 @@ const TakeTest = () => {
             }
         };
         startTest();
-    }, [token, navigate]);
+    }, [token, testId, selfTestState, navigate]);
 
     /* ── COUNTDOWN TIMER ── */
     const handleSubmit = useCallback(async (auto = false) => {
@@ -51,9 +173,26 @@ const TakeTest = () => {
         setPhase("submitting");
 
         try {
+            if (selfTestState) {
+                const questions = testData?.questions || [];
+                const score = questions.reduce((sum, q) => (
+                    answers[q.questionId] === q.correctOption ? sum + 1 : sum
+                ), 0);
+
+                saveSelfResult({ testData, answers, score });
+                setResult({ score, selfReview: true });
+                setPhase("done");
+                return;
+            }
+
             const jwtToken = localStorage.getItem("token");
-            // Build { questionId: selectedOption } map
-            const answersPayload = { answers };
+            const keyedAnswers = Object.fromEntries(
+                Object.entries(answers).map(([questionId, selectedValue]) => {
+                    const question = testData?.questions?.find((q) => String(q.questionId) === String(questionId));
+                    return [questionId, question ? getSelectedOptionKey(question, selectedValue) : selectedValue];
+                })
+            );
+            const answersPayload = { answers: keyedAnswers };
             const res = await axios.post(
                 `http://localhost:8080/api/test/submit/${attemptIdRef.current}`,
                 answersPayload,
@@ -65,11 +204,12 @@ const TakeTest = () => {
             setErrorMsg(err.response?.data?.message || "Submission failed.");
             setPhase("error");
         }
-    }, [phase, answers]);
+    }, [phase, answers, selfTestState, testData]);
+
+    const hasTimer = timeLeft !== null;
 
     useEffect(() => {
-        if (phase !== "active" || timeLeft === null) return;
-        if (timeLeft <= 0) { handleSubmit(true); return; }
+        if (phase !== "active" || !hasTimer) return;
 
         timerRef.current = setInterval(() => {
             setTimeLeft((t) => {
@@ -79,7 +219,7 @@ const TakeTest = () => {
         }, 1000);
 
         return () => clearInterval(timerRef.current);
-    }, [phase, timeLeft === null]); // only restart when phase changes to active
+    }, [phase, hasTimer, handleSubmit]);
 
     const startExam = () => setPhase("active");
 
@@ -171,7 +311,7 @@ const TakeTest = () => {
                     : { label: "Keep Practicing", color: "text-orange-500", bg: "bg-orange-50" };
         return (
             <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-[#c9d6ff] to-[#e2e2e2] p-4">
-                <div className="bg-white rounded-3xl shadow-2xl p-12 max-w-md w-full text-center">
+                <div className="bg-white rounded-3xl shadow-2xl p-12 max-w-3xl w-full text-center">
                     <div className={`w-24 h-24 ${grade.bg} rounded-full flex items-center justify-center mx-auto mb-6`}>
                         <span className={`text-4xl font-black ${grade.color}`}>{pct}%</span>
                     </div>
@@ -190,6 +330,69 @@ const TakeTest = () => {
                             />
                         </div>
                     </div>
+
+                    {result.selfReview && (
+                        <div className="text-left space-y-4 mb-8">
+                            <h3 className="text-xl font-bold text-slate-900">Review Answers</h3>
+                            {testData.questions.map((q, index) => {
+                                const selected = answers[q.questionId];
+                                const isCorrect = selected === q.correctOption;
+                                const options = [
+                                    { key: "A", value: q.optionA },
+                                    { key: "B", value: q.optionB },
+                                    { key: "C", value: q.optionC },
+                                    { key: "D", value: q.optionD },
+                                ];
+                                const correctOption = options.find((option) => option.value === q.correctOption);
+
+                                return (
+                                    <div key={q.questionId} className="border border-slate-200 rounded-2xl p-5 bg-slate-50">
+                                        <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-1">
+                                            Question {index + 1} · {isCorrect ? "Correct" : selected ? "Wrong" : "Skipped"}
+                                        </p>
+                                        <p className="font-semibold text-slate-900 mb-3">{q.questionText}</p>
+                                        <div className="space-y-2">
+                                            {options.map(({ key, value }) => {
+                                                const isRightOption = value === q.correctOption;
+                                                const isSelected = value === selected;
+                                                return (
+                                                    <div
+                                                        key={key}
+                                                        className={`flex items-center gap-3 rounded-xl border p-3 text-sm font-medium ${
+                                                            isRightOption
+                                                                ? "bg-green-50 border-green-300 text-green-800"
+                                                                : isSelected
+                                                                    ? "bg-red-50 border-red-300 text-red-800"
+                                                                    : "bg-white border-slate-200 text-slate-600"
+                                                        }`}
+                                                    >
+                                                        <span className="w-6 h-6 rounded-full bg-white border border-current flex items-center justify-center text-xs font-bold shrink-0">
+                                                            {key}
+                                                        </span>
+                                                        <span className="flex-1">{value}</span>
+                                                        {isRightOption && <span className="text-xs font-bold">Correct answer</span>}
+                                                        {isSelected && !isRightOption && <span className="text-xs font-bold">Your answer</span>}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                        <div className="mt-4 bg-green-50 border border-green-100 rounded-xl p-4">
+                                            <p className="text-xs font-bold text-green-600 uppercase tracking-wider mb-1">Correct answer</p>
+                                            <p className="text-sm font-semibold text-slate-800">
+                                                {correctOption ? `${correctOption.key}. ` : ""}{q.correctOption || "Not available"}
+                                            </p>
+                                        </div>
+                                        {q.explanation && (
+                                            <div className="mt-3 bg-blue-50 border border-blue-100 rounded-xl p-4">
+                                                <p className="text-xs font-bold text-blue-600 uppercase tracking-wider mb-1">Explanation</p>
+                                                <p className="text-sm text-slate-700 leading-relaxed">{q.explanation}</p>
+                                            </div>
+                                        )}
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
 
                     <button onClick={() => navigate("/dashboard")}
                         className="w-full bg-slate-900 text-white py-4 rounded-2xl font-bold hover:bg-black transition-all">

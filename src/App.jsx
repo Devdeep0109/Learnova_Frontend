@@ -13,6 +13,8 @@ function App() {
         <Route path="/dashboard" element={<Dashboard />} />
         <Route path="/" element={<Navigate to="/login" />} />
         <Route path="/join/:token" element={<TakeTest />} />
+        <Route path="/join/*" element={<TakeTest />} />
+        <Route path="/test/:testId/attempt" element={<TakeTest />} />
       </Routes>
     </Router>
   );

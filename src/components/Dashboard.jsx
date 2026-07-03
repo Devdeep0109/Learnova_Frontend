@@ -3,6 +3,100 @@ import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import FileUpload from './FileUpload';
 import TestGenerator from './TestGenerator';
+import FacultyView from './FacultyView';
+import AdminDashboard from './AdminDashboard';
+
+const normalizeRole = (role) => role === 'TEACHER' ? 'FACULTY' : role;
+
+const getCorrectOptionValue = (answer) => {
+    const raw = answer.correctOption
+        ?? answer.correctAnswer
+        ?? answer.correctAnswerText
+        ?? answer.answer
+        ?? answer.correct
+        ?? answer.correct_option
+        ?? answer.correct_answer;
+    const optionByKey = {
+        A: answer.optionA,
+        B: answer.optionB,
+        C: answer.optionC,
+        D: answer.optionD,
+        OPTIONA: answer.optionA,
+        OPTIONB: answer.optionB,
+        OPTIONC: answer.optionC,
+        OPTIOND: answer.optionD,
+        OPTA: answer.optionA,
+        OPTB: answer.optionB,
+        OPTC: answer.optionC,
+        OPTD: answer.optionD,
+        1: answer.optionA,
+        2: answer.optionB,
+        3: answer.optionC,
+        4: answer.optionD,
+    };
+
+    if (raw === null || raw === undefined || raw === '') return '';
+
+    const value = typeof raw === 'object'
+        ? raw.value ?? raw.text ?? raw.answer ?? raw.option ?? raw.key
+        : raw;
+    const normalized = String(value).trim();
+    const compact = normalized.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const prefixedKey = normalized.match(/^\s*([A-D])[\s).:-]/i)?.[1]?.toUpperCase();
+    const options = [answer.optionA, answer.optionB, answer.optionC, answer.optionD];
+    const matchedOption = options.find((option) =>
+        option !== undefined && String(option).trim().toLowerCase() === normalized.toLowerCase()
+    );
+
+    return optionByKey[compact] ?? optionByKey[prefixedKey] ?? matchedOption ?? normalized;
+};
+
+const getCorrectOptionKey = (answer) => {
+    const correctValue = getCorrectOptionValue(answer);
+    if (correctValue === answer.optionA) return 'A';
+    if (correctValue === answer.optionB) return 'B';
+    if (correctValue === answer.optionC) return 'C';
+    if (correctValue === answer.optionD) return 'D';
+    return '';
+};
+
+const getSelectedOptionValue = (answer) => {
+    const selected = answer.selectedOption;
+    const optionByKey = {
+        A: answer.optionA,
+        B: answer.optionB,
+        C: answer.optionC,
+        D: answer.optionD,
+        OPTIONA: answer.optionA,
+        OPTIONB: answer.optionB,
+        OPTIONC: answer.optionC,
+        OPTIOND: answer.optionD,
+        OPTA: answer.optionA,
+        OPTB: answer.optionB,
+        OPTC: answer.optionC,
+        OPTD: answer.optionD,
+        1: answer.optionA,
+        2: answer.optionB,
+        3: answer.optionC,
+        4: answer.optionD,
+    };
+
+    if (selected === null || selected === undefined || selected === '') return '';
+
+    const normalized = String(selected).trim();
+    const compact = normalized.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const prefixedKey = normalized.match(/^\s*([A-D])[\s).:-]/i)?.[1]?.toUpperCase();
+    const options = [answer.optionA, answer.optionB, answer.optionC, answer.optionD];
+    const matchedOption = options.find((option) =>
+        option !== undefined && String(option).trim().toLowerCase() === normalized.toLowerCase()
+    );
+
+    return optionByKey[compact] ?? optionByKey[prefixedKey] ?? matchedOption ?? normalized;
+};
+
+const getExplanation = (item) => item.explanation || item.explaination || item.correctExplanation || '';
+
+const getSelfResults = () => JSON.parse(localStorage.getItem('selfResults') || '[]');
 
 /* ─────────────────────────────────────────
    HELPERS
@@ -31,12 +125,14 @@ const duration = (start, end) => {
 /* ─────────────────────────────────────────
    ANSWER REVIEW PANEL
 ───────────────────────────────────────── */
-const ReviewPanel = ({ attemptId, onBack }) => {
-    const [data, setData]       = useState(null);
-    const [loading, setLoading] = useState(true);
+const ReviewPanel = ({ attemptId, onBack, initialData = null }) => {
+    const [data, setData]       = useState(initialData);
+    const [loading, setLoading] = useState(!initialData);
     const [filter, setFilter]   = useState('all'); // all | correct | wrong | skipped
 
     useEffect(() => {
+        if (initialData) return;
+
         const load = async () => {
             try {
                 const jwt = localStorage.getItem('token');
@@ -52,7 +148,7 @@ const ReviewPanel = ({ attemptId, onBack }) => {
             }
         };
         load();
-    }, [attemptId]);
+    }, [attemptId, initialData]);
 
     if (loading) return (
         <div className="flex items-center justify-center py-24">
@@ -67,24 +163,21 @@ const ReviewPanel = ({ attemptId, onBack }) => {
     const pct   = data.totalQuestions > 0 ? Math.round((data.score / data.totalQuestions) * 100) : 0;
     const grade = gradeInfo(pct);
 
-    const correct  = data.answers.filter(a => a.correct).length;
-    const wrong    = data.answers.filter(a => !a.correct && a.selectedOption).length;
+    const isResolvedCorrect = (a) => {
+        const selectedValue = getSelectedOptionValue(a);
+        return Boolean(selectedValue) && selectedValue === getCorrectOptionValue(a);
+    };
+
+    const correct  = data.answers.filter(isResolvedCorrect).length;
+    const wrong    = data.answers.filter(a => !isResolvedCorrect(a) && a.selectedOption).length;
     const skipped  = data.answers.filter(a => !a.selectedOption).length;
 
     const filtered = data.answers.filter(a => {
-        if (filter === 'correct')  return a.correct;
-        if (filter === 'wrong')    return !a.correct && a.selectedOption;
+        if (filter === 'correct')  return isResolvedCorrect(a);
+        if (filter === 'wrong')    return !isResolvedCorrect(a) && a.selectedOption;
         if (filter === 'skipped')  return !a.selectedOption;
         return true;
     });
-
-    const optionLabel = (q, val) => {
-        if (val === q.optionA) return 'A';
-        if (val === q.optionB) return 'B';
-        if (val === q.optionC) return 'C';
-        if (val === q.optionD) return 'D';
-        return '?';
-    };
 
     return (
         <div className="space-y-6">
@@ -162,9 +255,13 @@ const ReviewPanel = ({ attemptId, onBack }) => {
 
             {/* Question cards */}
             <div className="space-y-4">
-                {filtered.map((a, idx) => {
+                {filtered.map((a) => {
                     const isSkipped = !a.selectedOption;
-                    const status = a.correct ? 'correct' : isSkipped ? 'skipped' : 'wrong';
+                    const correctValue = getCorrectOptionValue(a);
+                    const correctKey = getCorrectOptionKey(a);
+                    const selectedValue = getSelectedOptionValue(a);
+                    const resolvedCorrect = Boolean(selectedValue) && selectedValue === correctValue;
+                    const status = resolvedCorrect ? 'correct' : isSkipped ? 'skipped' : 'wrong';
                     const statusStyle = {
                         correct: { border: 'border-green-200', header: 'bg-green-50', icon: '✓', iconBg: 'bg-green-500', label: 'Correct' },
                         wrong:   { border: 'border-red-200',   header: 'bg-red-50',   icon: '✗', iconBg: 'bg-red-500',   label: 'Wrong'   },
@@ -177,6 +274,7 @@ const ReviewPanel = ({ attemptId, onBack }) => {
                         { key: 'C', val: a.optionC },
                         { key: 'D', val: a.optionD },
                     ];
+                    const explanation = getExplanation(a);
 
                     return (
                         <div key={a.questionId} className={`bg-white rounded-2xl border-2 ${statusStyle.border} overflow-hidden shadow-sm`}>
@@ -196,8 +294,8 @@ const ReviewPanel = ({ attemptId, onBack }) => {
                             {/* Options */}
                             <div className="px-6 py-4 space-y-2">
                                 {options.map(({ key, val }) => {
-                                    const isCorrect  = val === a.correctOption;
-                                    const isSelected = val === a.selectedOption;
+                                    const isCorrect  = val === correctValue;
+                                    const isSelected = val === selectedValue;
                                     const isWrongPick = isSelected && !isCorrect;
 
                                     let style = 'bg-slate-50 border-slate-200 text-slate-600';
@@ -224,6 +322,20 @@ const ReviewPanel = ({ attemptId, onBack }) => {
                                         </div>
                                     );
                                 })}
+
+                                <div className="mt-4 bg-green-50 border border-green-100 rounded-xl p-4">
+                                    <p className="text-xs font-bold text-green-600 uppercase tracking-wider mb-1">Correct answer</p>
+                                    <p className="text-sm font-semibold text-slate-800">
+                                        {correctKey ? `${correctKey}. ` : ''}{correctValue || 'Not available'}
+                                    </p>
+                                </div>
+
+                                {explanation && (
+                                    <div className="bg-blue-50 border border-blue-100 rounded-xl p-4">
+                                        <p className="text-xs font-bold text-blue-600 uppercase tracking-wider mb-1">Explanation</p>
+                                        <p className="text-sm text-slate-700 leading-relaxed">{explanation}</p>
+                                    </div>
+                                )}
 
                                 {isSkipped && (
                                     <p className="text-xs font-semibold text-slate-400 pt-1">⚠ You skipped this question</p>
@@ -344,6 +456,67 @@ const ResultsList = ({ onReview }) => {
     );
 };
 
+const SelfResultsList = ({ onReview }) => {
+    const [results] = useState(getSelfResults);
+
+    if (results.length === 0) return (
+        <div className="bg-white rounded-3xl p-16 text-center shadow-md border border-slate-100">
+            <div className="w-16 h-16 bg-slate-100 rounded-full flex items-center justify-center mx-auto mb-4">
+                <svg className="w-8 h-8 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+                </svg>
+            </div>
+            <p className="text-slate-700 font-bold text-lg">No results yet</p>
+            <p className="text-slate-400 text-sm mt-1">Generate and complete a test to see it here.</p>
+        </div>
+    );
+
+    const avgPct = Math.round(results.reduce((s, r) =>
+        s + (r.totalQuestions > 0 ? (r.score / r.totalQuestions) * 100 : 0), 0) / results.length);
+    const bestPct = Math.round(Math.max(...results.map(r =>
+        r.totalQuestions > 0 ? (r.score / r.totalQuestions) * 100 : 0)));
+
+    return (
+        <div className="space-y-6">
+            <div className="grid grid-cols-3 gap-4">
+                {[
+                    { label: 'Tests Taken', value: results.length },
+                    { label: 'Avg Score', value: avgPct + '%' },
+                    { label: 'Best Score', value: bestPct + '%' },
+                ].map(({ label, value }) => (
+                    <div key={label} className="bg-white rounded-2xl p-5 text-center shadow-md border border-slate-100">
+                        <p className="text-3xl font-black text-slate-900">{value}</p>
+                        <p className="text-xs font-semibold text-slate-500 mt-1 uppercase tracking-wide">{label}</p>
+                    </div>
+                ))}
+            </div>
+
+            <div className="space-y-3">
+                {results.map((r) => {
+                    const pct = r.totalQuestions > 0 ? Math.round((r.score / r.totalQuestions) * 100) : 0;
+                    const grade = gradeInfo(pct);
+                    return (
+                        <button key={r.attemptId} onClick={() => onReview(r)}
+                            className="w-full bg-white rounded-2xl px-6 py-5 shadow-md border border-slate-100
+                                       flex items-center gap-4 hover:shadow-lg hover:border-slate-300
+                                       transition-all text-left group active:scale-[0.99]">
+                            <div className={`w-3 h-3 rounded-full ${grade.dot} shrink-0`} />
+                            <div className="flex-1 min-w-0">
+                                <p className="font-bold text-slate-900 truncate group-hover:text-slate-700">{r.testTitle}</p>
+                                <p className="text-xs text-slate-400 mt-0.5">{fmt(r.endTime)}</p>
+                            </div>
+                            <div className="text-right shrink-0">
+                                <span className={`text-xl font-black ${grade.text}`}>{pct}%</span>
+                                <p className="text-xs text-slate-400">{r.score}/{r.totalQuestions}</p>
+                            </div>
+                        </button>
+                    );
+                })}
+            </div>
+        </div>
+    );
+};
+
 /* ─────────────────────────────────────────
    STUDENT VIEW  (tab layout)
 ───────────────────────────────────────── */
@@ -355,9 +528,21 @@ const StudentView = () => {
     const [reviewId, setReviewId] = useState(null);     // if set → show review panel
 
     const handleJoin = () => {
-        const t = token.trim();
+        const input = token.trim();
+        let t = input;
+
+        try {
+            const parsedUrl = new URL(input);
+            const parts = parsedUrl.pathname.split('/').filter(Boolean);
+            const joinIndex = parts.findIndex((part) => part.toLowerCase() === 'join');
+            if (joinIndex >= 0) t = parts[joinIndex + 1] || '';
+        } catch {
+            const joinMatch = input.match(/(?:^|\/)join\/([^/?#]+)/i);
+            t = joinMatch?.[1] || input;
+        }
+
         if (!t) { setJoinError('Please enter a token.'); return; }
-        navigate(`/join/${t}`);
+        navigate(`/join/${encodeURIComponent(t)}`);
     };
 
     // If reviewing, show review panel inside results tab
@@ -450,22 +635,137 @@ const TabBar = ({ tab, setTab }) => (
 /* ─────────────────────────────────────────
    MAIN DASHBOARD
 ───────────────────────────────────────── */
-const Dashboard = () => {
-    const navigate = useNavigate();
-    const [user, setUser]         = useState(null);
+const SelfTabBar = ({ tab, setTab }) => (
+    <div className="flex gap-1 bg-white p-1.5 rounded-2xl shadow-md border border-slate-100 w-fit">
+        {[
+            { key: 'create', label: 'Create Test' },
+            { key: 'results', label: 'My Results' },
+        ].map(({ key, label }) => (
+            <button key={key} onClick={() => setTab(key)}
+                className={`px-5 py-2.5 rounded-xl text-sm font-bold transition-all
+                    ${tab === key
+                        ? 'bg-slate-900 text-white shadow-md'
+                        : 'text-slate-500 hover:text-slate-900'}`}>
+                {label}
+            </button>
+        ))}
+    </div>
+);
+
+const TestCreatorStudio = ({ role }) => {
     const [activeStep, setActiveStep] = useState('upload');
     const [documentId, setDocumentId] = useState(null);
 
-    useEffect(() => {
+    return (
+        <div className="space-y-8">
+            <header className="text-center mb-12">
+                <h2 className="text-4xl font-bold text-slate-900 mb-3 tracking-tight">Test Creator Studio</h2>
+                <p className="text-slate-500 font-medium text-lg">Turn your documents into AI-powered assessments.</p>
+            </header>
+
+            <div className="flex items-center justify-center gap-4 mb-10">
+                <div className={`h-2 w-16 rounded-full ${activeStep === 'upload' ? 'bg-slate-900' : 'bg-slate-300'}`} />
+                <div className={`h-2 w-16 rounded-full ${activeStep === 'generate' ? 'bg-slate-900' : 'bg-slate-300'}`} />
+            </div>
+
+            {activeStep === 'upload' ? (
+                <FileUpload onUploadSuccess={(id) => { setDocumentId(id); setActiveStep('generate'); }} />
+            ) : (
+                <div>
+                    <button onClick={() => setActiveStep('upload')}
+                        className="mb-4 text-sm font-bold text-slate-500 hover:text-slate-900 flex items-center gap-2">
+                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+                        </svg>
+                        <span>Back to Upload</span>
+                    </button>
+                    <TestGenerator documentId={documentId} role={role}/>
+                </div>
+            )}
+        </div>
+    );
+};
+
+const SelfUserView = () => {
+    const [tab, setTab] = useState('create');
+    const [reviewData, setReviewData] = useState(null);
+
+    if (tab === 'results' && reviewData) {
+        return (
+            <div>
+                <SelfTabBar tab={tab} setTab={(t) => { setTab(t); setReviewData(null); }} />
+                <div className="mt-6">
+                    <ReviewPanel initialData={reviewData} onBack={() => setReviewData(null)} />
+                </div>
+            </div>
+        );
+    }
+
+    return (
+        <div>
+            <SelfTabBar tab={tab} setTab={(t) => { setTab(t); setReviewData(null); }} />
+            <div className="mt-6">
+                {tab === 'create' && <TestCreatorStudio role="SELF_USER" />}
+                {tab === 'results' && <SelfResultsList onReview={(result) => setReviewData(result)} />}
+            </div>
+        </div>
+    );
+};
+
+const TeacherView = ({ role }) => {
+    const [showResults, setShowResults] = useState(false);
+
+    if (showResults) {
+        return (
+            <div className="space-y-6">
+                <button
+                    type="button"
+                    onClick={() => setShowResults(false)}
+                    className="bg-white text-slate-700 px-5 py-3 rounded-xl text-sm font-bold shadow-md border border-slate-100 hover:text-slate-900 hover:border-slate-300 transition-all"
+                >
+                    Back to Test Creation
+                </button>
+                <FacultyView />
+            </div>
+        );
+    }
+
+    return (
+        <div className="space-y-8">
+            <div className="flex justify-end">
+                <button
+                    type="button"
+                    onClick={() => setShowResults(true)}
+                    className="bg-slate-900 text-white px-6 py-3 rounded-xl text-sm font-bold shadow-lg hover:bg-black transition-all active:scale-[0.98]"
+                >
+                    View Test Results
+                </button>
+            </div>
+            <TestCreatorStudio role={role} />
+        </div>
+    );
+};
+
+const Dashboard = () => {
+    const navigate = useNavigate();
+    const [user] = useState(() => {
         const storedUser = localStorage.getItem('user');
+        return storedUser ? JSON.parse(storedUser) : null;
+    });
+
+    useEffect(() => {
         const token      = localStorage.getItem('token');
-        if (!token || !storedUser) { navigate('/login'); return; }
-        setUser(JSON.parse(storedUser));
-    }, [navigate]);
+        if (!token || !user) { navigate('/login'); }
+    }, [navigate, user]);
 
     const handleLogout = () => { localStorage.clear(); navigate('/login'); };
 
     if (!user) return null;
+
+    const role = normalizeRole(user.role);
+    const isTeacher = role === 'FACULTY';
+    const isSelfUser = role === 'SELF_USER';
+    const isKnownRole = ['STUDENT', 'FACULTY', 'SELF_USER', 'ADMIN'].includes(role);
 
     return (
         <div className="min-h-screen bg-gradient-to-br from-[#c9d6ff] to-[#e2e2e2] font-sans pb-20">
@@ -489,32 +789,22 @@ const Dashboard = () => {
             <main className="max-w-4xl mx-auto mt-12 px-6">
 
                 {/* STUDENT */}
-                {user.role === 'STUDENT' && <StudentView />}
+                {role === 'STUDENT' && <StudentView />}
 
-                {/* FACULTY / ADMIN / SELF_USER */}
-                {user.role !== 'STUDENT' && (
-                    <div className="space-y-8">
-                        <header className="text-center mb-12">
-                            <h2 className="text-4xl font-bold text-slate-900 mb-3 tracking-tight">Test Creator Studio</h2>
-                            <p className="text-slate-500 font-medium text-lg">Turn your documents into AI-powered assessments.</p>
-                        </header>
 
-                        <div className="flex items-center justify-center gap-4 mb-10">
-                            <div className={`h-2 w-16 rounded-full ${activeStep === 'upload' ? 'bg-slate-900' : 'bg-slate-300'}`} />
-                            <div className={`h-2 w-16 rounded-full ${activeStep === 'generate' ? 'bg-slate-900' : 'bg-slate-300'}`} />
-                        </div>
+                {role === 'ADMIN' && (
+                    <AdminDashboard />
+                )}
+                {isTeacher && <TeacherView role={role} />}
 
-                        {activeStep === 'upload' ? (
-                            <FileUpload onUploadSuccess={(id) => { setDocumentId(id); setActiveStep('generate'); }} />
-                        ) : (
-                            <div>
-                                <button onClick={() => setActiveStep('upload')}
-                                    className="mb-4 text-sm font-bold text-slate-500 hover:text-slate-900 flex items-center gap-2">
-                                    ← Back to Upload
-                                </button>
-                                <TestGenerator documentId={documentId} />
-                            </div>
-                        )}
+                {isSelfUser && <SelfUserView />}
+
+                {!isKnownRole && (
+                    <div className="bg-white rounded-3xl p-10 text-center shadow-md border border-slate-100">
+                        <h2 className="text-2xl font-bold text-slate-900 mb-2">Unsupported role</h2>
+                        <p className="text-slate-500">
+                            This account role ({user.role}) is not configured in the dashboard.
+                        </p>
                     </div>
                 )}
             </main>
@@ -523,3 +813,4 @@ const Dashboard = () => {
 };
 
 export default Dashboard;
+

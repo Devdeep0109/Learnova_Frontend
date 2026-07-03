@@ -9,16 +9,32 @@ const Register = () => {
         password: '',
         role: 'STUDENT'
     });
+    const [alert, setAlert] = useState(null);
     const navigate = useNavigate();
 
     const handleSubmit = async (e) => {
         e.preventDefault();
+        setAlert(null);
         try {
             await register(formData);
-            alert("Registration Successful!");
-            navigate('/login'); 
+            setAlert({
+                type: 'success',
+                message: 'Registration successful! Redirecting you to login...'
+            });
+            setTimeout(() => navigate('/login'), 900);
         } catch (err) {
-            alert("Error: " + (err.response?.data || "Failed to connect"));
+            const serverMessage = typeof err.response?.data === 'string'
+                ? err.response.data
+                : err.response?.data?.message;
+            const isExistingEmail = err.response?.status === 409
+                || /already|exist|duplicate/i.test(serverMessage || '');
+
+            setAlert({
+                type: 'error',
+                message: isExistingEmail
+                    ? 'This email is already registered. Please log in or use a different email.'
+                    : serverMessage || 'Registration failed. Please check your details and try again.'
+            });
         }
     };
 
@@ -32,6 +48,19 @@ const Register = () => {
                 </div>
                 
                 <form onSubmit={handleSubmit} className="space-y-6">
+                    {alert && (
+                        <div
+                            className={`rounded-2xl border px-4 py-3 text-sm font-semibold ${
+                                alert.type === 'success'
+                                    ? 'bg-green-50 border-green-200 text-green-700'
+                                    : 'bg-red-50 border-red-200 text-red-700'
+                            }`}
+                            role="alert"
+                        >
+                            {alert.message}
+                        </div>
+                    )}
+
                     <div>
                         <label className="block text-sm font-semibold text-slate-700 mb-2">Email Address</label>
                         <input 
@@ -39,7 +68,10 @@ const Register = () => {
                             required
                             className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-2 focus:ring-slate-400 focus:border-transparent outline-none transition-all placeholder:text-slate-400"
                             placeholder="you@example.com"
-                            onChange={(e) => setFormData({...formData, email: e.target.value})}
+                            onChange={(e) => {
+                                setAlert(null);
+                                setFormData({...formData, email: e.target.value});
+                            }}
                         />
                     </div>
 
@@ -50,7 +82,10 @@ const Register = () => {
                             required
                             className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-2 focus:ring-slate-400 focus:border-transparent outline-none transition-all"
                             placeholder="••••••••"
-                            onChange={(e) => setFormData({...formData, password: e.target.value})}
+                            onChange={(e) => {
+                                setAlert(null);
+                                setFormData({...formData, password: e.target.value});
+                            }}
                         />
                     </div>
 
@@ -58,12 +93,14 @@ const Register = () => {
                         <label className="block text-sm font-semibold text-slate-700 mb-2">Select Role</label>
                         <select 
                             className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-2 focus:ring-slate-400 outline-none cursor-pointer text-slate-600 font-medium"
-                            onChange={(e) => setFormData({...formData, role: e.target.value})}
+                            onChange={(e) => {
+                                setAlert(null);
+                                setFormData({...formData, role: e.target.value});
+                            }}
                         >
                             <option value="STUDENT">Student</option>
                             <option value="SELF_USER">Self User</option>
                             <option value="FACULTY">Faculty</option>
-                            <option value="ADMIN">Admin</option>
                         </select>
                     </div>
 

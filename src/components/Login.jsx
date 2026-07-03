@@ -28,7 +28,7 @@ const Login = () => {
             }));
 
             navigate('/dashboard');
-        } catch (err) {
+        } catch {
             alert("Login failed!");
         }
     };
